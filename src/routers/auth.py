@@ -1,10 +1,10 @@
-"""Slack OAuth & User Authentication REST API Router."""
+"""Slack DM Verification Code & User Authentication REST API Router."""
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,9 @@ from src.models.schemas import (
     ErrorResponse,
     SlackAuthRequest,
     SlackAuthResponse,
+    SlackCodeRequest,
+    SlackCodeSentResponse,
+    SlackCodeVerifyRequest,
     SlackConfirmLinkRequest,
 )
 from src.models.workout import Member
@@ -26,10 +29,52 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 @router.post(
+    "/slack/request-code",
+    response_model=SlackCodeSentResponse,
+    summary="Request 6-digit Slack DM sign-in code",
+    description="Looks up an active F3 RVA Slack workspace member by email and dispatches a short-lived 6-digit verification code via Slack DM.",
+    responses={
+        200: {"description": "Verification code processed (anti-enumeration safe response)."},
+        429: {"model": ErrorResponse, "description": "Resend cooldown active for this email."},
+        500: {"model": ErrorResponse, "description": "Slack bot token or permissions misconfigured."},
+        502: {"model": ErrorResponse, "description": "Upstream Slack API unreachable."},
+    },
+)
+def request_slack_login_code(
+    db: DbSession,
+    payload: SlackCodeRequest,
+) -> SlackCodeSentResponse:
+    """Dispatch a 6-digit verification code via Slack DM if email matches an active workspace member."""
+    return SlackAuthService.request_login_code(db=db, email=payload.email)
+
+
+@router.post(
+    "/slack/verify-code",
+    response_model=SlackAuthResponse,
+    summary="Verify 6-digit Slack DM sign-in code",
+    description="Verifies a 6-digit Slack DM login code in constant time and issues either a 60-day JWT session or a first-time member profile link confirmation token.",
+    responses={
+        200: {"description": "Verification code accepted and Slack identity resolved."},
+        400: {"model": ErrorResponse, "description": "Invalid, expired, or exhausted verification code."},
+    },
+)
+def verify_slack_login_code(
+    db: DbSession,
+    payload: SlackCodeVerifyRequest,
+) -> SlackAuthResponse:
+    """Verify 6-digit Slack DM code and return JWT session or profile link prompt."""
+    return SlackAuthService.verify_login_code(db=db, email=payload.email, code=payload.code)
+
+
+@router.post(
     "/slack",
     response_model=SlackAuthResponse,
-    summary="Slack OAuth code exchange and login",
-    description="Exchanges an authorization code with Slack, verifies workspace identity, and either returns a JWT session or a link confirmation prompt.",
+    deprecated=True,
+    summary="[Deprecated] Slack OAuth code exchange and login",
+    description=(
+        "**Deprecated — scheduled for removal.** Use `POST /v2/auth/slack/request-code` and "
+        "`POST /v2/auth/slack/verify-code` instead. Retained temporarily for rollout compatibility."
+    ),
     responses={
         200: {"description": "Slack identity resolved successfully."},
         400: {"model": ErrorResponse, "description": "Invalid OAuth code or incomplete identity."},
@@ -39,8 +84,11 @@ DbSession = Annotated[Session, Depends(get_db)]
 def slack_login(
     db: DbSession,
     payload: SlackAuthRequest,
+    response: Response,
 ) -> SlackAuthResponse:
-    """Handle Slack OAuth authorization code exchange and member login."""
+    """Deprecated: Handle legacy Slack OAuth authorization code exchange and member login."""
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = '</v2/auth/slack/request-code>; rel="successor-version"'
     slack_user = SlackAuthService.exchange_code(code=payload.code, redirect_uri=payload.redirect_uri)
     return SlackAuthService.handle_slack_login(db=db, slack_user=slack_user)
 

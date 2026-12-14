@@ -1,16 +1,20 @@
-"""Service handling Slack OAuth OIDC code exchange, member matching, and user session management."""
+"""Service handling Slack DM 6-digit verification code login, member matching, and user session management."""
 
 from __future__ import annotations
 
 import datetime
+import hashlib
+import hmac
 import json
+import logging
+import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from src.config.settings import get_settings
@@ -18,24 +22,284 @@ from src.models.schemas import (
     AuthUserProfile,
     MemberSummary,
     SlackAuthResponse,
+    SlackCodeSentResponse,
     SlackUserProfile,
 )
-from src.models.workout import Member, MemberAlias, MemberRole, MemberSlack
+from src.models.workout import Member, MemberAlias, MemberRole, MemberSlack, SlackLoginCode
 from src.utils.logging import timed_service
 from src.utils.security import create_access_token, decode_access_token
+
+logger = logging.getLogger(__name__)
 
 # Regular members enjoy a 60-day session lifespan
 MEMBER_SESSION_DURATION = datetime.timedelta(days=60)
 MEMBER_SESSION_EXPIRES_IN = int(MEMBER_SESSION_DURATION.total_seconds())  # 5,184,000 seconds
 
+# Slack DM 6-digit verification code configuration
+LOGIN_CODE_TTL = datetime.timedelta(minutes=10)
+LOGIN_CODE_EXPIRES_IN = int(LOGIN_CODE_TTL.total_seconds())  # 600 seconds
+LOGIN_CODE_COOLDOWN = datetime.timedelta(seconds=60)
+LOGIN_CODE_COOLDOWN_SECONDS = int(LOGIN_CODE_COOLDOWN.total_seconds())  # 60 seconds
+LOGIN_CODE_MAX_ATTEMPTS = 5
+LOGIN_CODE_CLEANUP_GRACE = datetime.timedelta(hours=1)
+GENERIC_CODE_SENT_MESSAGE = (
+    "If that email matches an active F3 RVA Slack account, "
+    "a 6-digit verification code has been sent via Slack DM."
+)
+
 
 class SlackAuthService:
-    """Business logic for Slack OAuth OIDC authentication and F3 member linking."""
+    """Business logic for Slack DM 6-digit verification code authentication and F3 member linking."""
+
+    @staticmethod
+    def _utc_now_naive() -> datetime.datetime:
+        """Return current UTC datetime stripped of tzinfo for consistent MySQL/SQLite comparisons."""
+        return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+
+    @staticmethod
+    def _as_naive_utc(dt: datetime.datetime) -> datetime.datetime:
+        """Normalize a datetime value to timezone-naive UTC."""
+        if dt.tzinfo is not None:
+            return dt.astimezone(datetime.UTC).replace(tzinfo=None)
+        return dt
+
+    @staticmethod
+    def _hash_login_code(secret_key: str, email_normalized: str, code: str) -> str:
+        """Compute keyed HMAC-SHA256 digest of email + 6-digit verification code."""
+        msg = f"{email_normalized}:{code}".encode()
+        return hmac.new(secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _upsert_login_code_row(
+        db: Session,
+        existing: SlackLoginCode | None,
+        *,
+        email_normalized: str,
+        code_hash: str,
+        slack_user_id: str | None,
+        slack_team_id: str | None,
+        slack_display_name: str | None,
+        slack_real_name: str | None,
+        attempts: int,
+        now: datetime.datetime,
+    ) -> None:
+        """Insert or update a SLACK_LOGIN_CODE challenge or anti-enumeration sentinel row."""
+        expires_at = now + LOGIN_CODE_TTL
+        if existing is not None:
+            existing.code_hash = code_hash
+            existing.slack_user_id = slack_user_id
+            existing.slack_team_id = slack_team_id
+            existing.slack_display_name = slack_display_name
+            existing.slack_real_name = slack_real_name
+            existing.attempts = attempts
+            existing.created_at = now
+            existing.expires_at = expires_at
+        else:
+            db.add(
+                SlackLoginCode(
+                    email_normalized=email_normalized,
+                    code_hash=code_hash,
+                    slack_user_id=slack_user_id,
+                    slack_team_id=slack_team_id,
+                    slack_display_name=slack_display_name,
+                    slack_real_name=slack_real_name,
+                    attempts=attempts,
+                    created_at=now,
+                    expires_at=expires_at,
+                )
+            )
+        db.commit()
+
+    @classmethod
+    @timed_service
+    def request_login_code(cls, db: Session, email: str) -> SlackCodeSentResponse:
+        """Look up Slack workspace user by email and dispatch a 6-digit verification code via DM."""
+        settings = get_settings()
+        if not settings.slack_bot_token or not settings.jwt_secret_key:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"errorCode": 5001, "errorMessage": "Slack bot authentication is not configured."},
+            )
+
+        email_norm = email.strip().lower()
+        now = cls._utc_now_naive()
+
+        # Opportunistically prune stale rows older than 1 hour past expiration
+        db.execute(
+            delete(SlackLoginCode).where(
+                SlackLoginCode.expires_at < now - LOGIN_CODE_CLEANUP_GRACE
+            )
+        )
+
+        existing = db.execute(
+            select(SlackLoginCode).where(SlackLoginCode.email_normalized == email_norm)
+        ).scalar_one_or_none()
+
+        if existing is not None:
+            elapsed = now - cls._as_naive_utc(existing.created_at)
+            if elapsed < LOGIN_CODE_COOLDOWN:
+                remaining = max(1, int((LOGIN_CODE_COOLDOWN - elapsed).total_seconds()))
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={
+                        "errorCode": 4029,
+                        "errorMessage": f"Please wait {remaining} seconds before requesting another verification code.",
+                    },
+                )
+
+        slack_user_raw = cls._lookup_slack_user_by_email(settings.slack_bot_token, email_norm)
+
+        user_id: str | None = None
+        team_id: str | None = None
+        is_eligible = False
+
+        if slack_user_raw:
+            raw_id = slack_user_raw.get("id")
+            enterprise_user = slack_user_raw.get("enterprise_user")
+            raw_team = slack_user_raw.get("team_id") or (
+                enterprise_user.get("enterprise_id") if isinstance(enterprise_user, dict) else None
+            )
+            is_active_human = (
+                isinstance(raw_id, str)
+                and bool(raw_id)
+                and raw_id != "USLACKBOT"
+                and not slack_user_raw.get("deleted")
+                and not slack_user_raw.get("is_bot")
+                and isinstance(raw_team, str)
+                and bool(raw_team)
+            )
+            team_matches = (
+                not settings.slack_allowed_team_id or raw_team == settings.slack_allowed_team_id
+            )
+            if is_active_human and team_matches:
+                user_id = str(raw_id)
+                team_id = str(raw_team)
+                is_eligible = True
+
+        if not is_eligible or not user_id or not team_id or not slack_user_raw:
+            # Record sentinel row so cooldown applies identically regardless of workspace membership
+            cls._upsert_login_code_row(
+                db,
+                existing,
+                email_normalized=email_norm,
+                code_hash="",
+                slack_user_id=None,
+                slack_team_id=None,
+                slack_display_name=None,
+                slack_real_name=None,
+                attempts=LOGIN_CODE_MAX_ATTEMPTS,
+                now=now,
+            )
+            return SlackCodeSentResponse(
+                message=GENERIC_CODE_SENT_MESSAGE,
+                expiresIn=LOGIN_CODE_EXPIRES_IN,
+                resendCooldownSeconds=LOGIN_CODE_COOLDOWN_SECONDS,
+            )
+
+        raw_profile = slack_user_raw.get("profile")
+        profile: dict[str, Any] = raw_profile if isinstance(raw_profile, dict) else {}
+        real_name = (
+            profile.get("real_name")
+            or slack_user_raw.get("real_name")
+            or slack_user_raw.get("name")
+            or "PAX"
+        )
+        display_name = (
+            profile.get("display_name")
+            or profile.get("display_name_normalized")
+            or slack_user_raw.get("name")
+            or real_name
+        )
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash = cls._hash_login_code(settings.jwt_secret_key, email_norm, code)
+
+        # Dispatch DM first so transient network failures don't lock the user into a cooldown
+        cls._send_login_code_dm(settings.slack_bot_token, user_id, code)
+
+        cls._upsert_login_code_row(
+            db,
+            existing,
+            email_normalized=email_norm,
+            code_hash=code_hash,
+            slack_user_id=user_id,
+            slack_team_id=team_id,
+            slack_display_name=str(display_name),
+            slack_real_name=str(real_name) if real_name else None,
+            attempts=0,
+            now=now,
+        )
+
+        return SlackCodeSentResponse(
+            message=GENERIC_CODE_SENT_MESSAGE,
+            expiresIn=LOGIN_CODE_EXPIRES_IN,
+            resendCooldownSeconds=LOGIN_CODE_COOLDOWN_SECONDS,
+        )
+
+    @classmethod
+    @timed_service
+    def verify_login_code(cls, db: Session, email: str, code: str) -> SlackAuthResponse:
+        """Verify 6-digit Slack DM login code in constant time and issue JWT or link prompt."""
+        settings = get_settings()
+        if not settings.jwt_secret_key:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"errorCode": 5001, "errorMessage": "Authentication signing key is not configured."},
+            )
+
+        email_norm = email.strip().lower()
+        clean_code = code.strip()
+        now = cls._utc_now_naive()
+
+        row = db.execute(
+            select(SlackLoginCode).where(SlackLoginCode.email_normalized == email_norm)
+        ).scalar_one_or_none()
+
+        invalid_exc = HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "errorCode": 4011,
+                "errorMessage": "Invalid or expired verification code. Please request a new code.",
+            },
+        )
+
+        if row is None or not row.slack_user_id or not row.slack_team_id or not row.code_hash:
+            raise invalid_exc
+
+        if cls._as_naive_utc(row.expires_at) <= now or row.attempts >= LOGIN_CODE_MAX_ATTEMPTS:
+            db.delete(row)
+            db.commit()
+            raise invalid_exc
+
+        expected_hash = cls._hash_login_code(settings.jwt_secret_key, email_norm, clean_code)
+        if not secrets.compare_digest(row.code_hash, expected_hash):
+            row.attempts += 1
+            if row.attempts >= LOGIN_CODE_MAX_ATTEMPTS:
+                db.delete(row)
+            db.commit()
+            raise invalid_exc
+
+        slack_user = SlackUserProfile(
+            slackUserId=row.slack_user_id,
+            slackTeamId=row.slack_team_id,
+            displayName=row.slack_display_name or row.slack_real_name or "PAX",
+            realName=row.slack_real_name,
+            email=email_norm,
+        )
+
+        # Enforce strict single-use consumption before session creation
+        db.delete(row)
+        db.commit()
+
+        return cls.handle_slack_login(db=db, slack_user=slack_user)
 
     @classmethod
     @timed_service
     def exchange_code(cls, code: str, redirect_uri: str) -> SlackUserProfile:
-        """Exchange authorization code with Slack for user profile and identity."""
+        """Deprecated: Exchange legacy OAuth authorization code with Slack for user profile."""
+        logger.warning(
+            "Deprecated Slack OAuth exchange_code invoked; migrate clients to /v2/auth/slack/request-code."
+        )
         settings = get_settings()
         if not settings.slack_client_id or not settings.slack_client_secret:
             raise HTTPException(
@@ -379,6 +643,95 @@ class SlackAuthService:
                 return MemberSummary(memberId=aliased_member.member_id, f3Name=aliased_member.f3_name)
 
         return None
+
+    @classmethod
+    def _lookup_slack_user_by_email(cls, bot_token: str, email: str) -> dict[str, Any] | None:
+        """Look up Slack workspace member by email via users.lookupByEmail."""
+        url = f"https://slack.com/api/users.lookupByEmail?email={urllib.parse.quote(email)}"
+        req = urllib.request.Request(
+            url=url,
+            headers={"Authorization": f"Bearer {bot_token}"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                body = response.read().decode("utf-8")
+                res: Any = json.loads(body)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
+            logger.warning("Network error calling Slack users.lookupByEmail: %s", err)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"errorCode": 5002, "errorMessage": "Failed to contact Slack service. Please try again."},
+            ) from None
+
+        if not isinstance(res, dict):
+            return None
+
+        if res.get("ok"):
+            user_obj = res.get("user")
+            return dict(user_obj) if isinstance(user_obj, dict) else None
+
+        slack_err = str(res.get("error", "unknown_error"))
+        if slack_err == "users_not_found":
+            return None
+
+        if slack_err in ("missing_scope", "invalid_auth", "not_authed", "account_inactive", "token_revoked"):
+            logger.error("Slack bot configuration/scope error on users.lookupByEmail: %s", slack_err)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={
+                    "errorCode": 5001,
+                    "errorMessage": "Slack authentication bot is missing required permissions.",
+                },
+            )
+
+        logger.warning("Unexpected Slack error on users.lookupByEmail: %s", slack_err)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"errorCode": 5002, "errorMessage": "Unable to verify Slack account right now. Please try again."},
+        )
+
+    @classmethod
+    def _send_login_code_dm(cls, bot_token: str, user_id: str, code: str) -> None:
+        """Send a 6-digit verification code via Slack DM using chat.postMessage."""
+        text_msg = (
+            f"*F3 RVA Sign-In Code:* `{code}`\n"
+            "Enter this 6-digit code on f3rva.org to finish signing in. "
+            "It expires in 10 minutes.\n"
+            "_Never share this code with anyone. If you didn't request it, you can safely ignore this message._"
+        )
+        payload = {
+            "channel": user_id,
+            "text": text_msg,
+        }
+        data_encoded = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url="https://slack.com/api/chat.postMessage",
+            data=data_encoded,
+            headers={
+                "Authorization": f"Bearer {bot_token}",
+                "Content-Type": "application/json; charset=utf-8",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                body = response.read().decode("utf-8")
+                res: Any = json.loads(body)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
+            logger.warning("Network error sending Slack login code DM: %s", err)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"errorCode": 5002, "errorMessage": "Failed to send verification code via Slack DM."},
+            ) from None
+
+        if not isinstance(res, dict) or not res.get("ok"):
+            slack_err = res.get("error") if isinstance(res, dict) else "unknown_error"
+            logger.error("Slack chat.postMessage failed sending login code DM: %s", slack_err)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"errorCode": 5002, "errorMessage": "Failed to send verification code via Slack DM."},
+            )
 
     @classmethod
     def _fetch_bot_user_profile(cls, bot_token: str, user_id: str) -> dict[str, Any]:

@@ -65,6 +65,28 @@ class MemberSlack(Base):
     )
 
 
+class SlackLoginCode(Base):
+    """Short-lived HMAC-hashed 6-digit Slack DM login verification code & cooldown sentinel."""
+
+    __tablename__ = "SLACK_LOGIN_CODE"
+
+    email_normalized: Mapped[str] = mapped_column(
+        "EMAIL_NORMALIZED", String(255), primary_key=True
+    )
+    code_hash: Mapped[str] = mapped_column("CODE_HASH", String(64), nullable=False)
+    slack_user_id: Mapped[str | None] = mapped_column("SLACK_USER_ID", String(32), nullable=True)
+    slack_team_id: Mapped[str | None] = mapped_column("SLACK_TEAM_ID", String(32), nullable=True)
+    slack_display_name: Mapped[str | None] = mapped_column(
+        "SLACK_DISPLAY_NAME", String(255), nullable=True
+    )
+    slack_real_name: Mapped[str | None] = mapped_column(
+        "SLACK_REAL_NAME", String(255), nullable=True
+    )
+    attempts: Mapped[int] = mapped_column("ATTEMPTS", Integer, default=0, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column("CREATED_AT", DateTime, nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column("EXPIRES_AT", DateTime, nullable=False)
+
+
 class MemberRole(Base):
     """Member Role assignment entity with composite primary key (MEMBER_ID, ROLE)."""
 

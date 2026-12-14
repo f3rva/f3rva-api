@@ -8,7 +8,7 @@ collection = {
     "info": {
         "_postman_id": str(uuid.uuid4()),
         "name": "F3 API",
-        "description": "Complete Postman collection for the F3 modern Python serverless REST API (Phases 1 through 6). Configured to use Postman Environments (apiBaseUrl, authToken).",
+        "description": "Complete Postman collection for the F3 modern Python serverless REST API. Configured to use Postman Environments (apiBaseUrl, authToken, tempToken) with Slack DM 6-digit verification code authentication.",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
     },
     "variable": [],
@@ -55,6 +55,154 @@ collection = {
                             "path": ["openapi.json"]
                         },
                         "description": "Retrieves the OpenAPI 3.1 JSON specification."
+                    },
+                    "response": []
+                }
+            ]
+        },
+        {
+            "name": "1b. Authentication & Slack Login (/v2/auth)",
+            "item": [
+                {
+                    "name": "Request 6-Digit Slack DM Sign-In Code",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {"key": "Content-Type", "value": "application/json", "type": "text"},
+                            {"key": "Accept", "value": "application/json", "type": "text"}
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"email\": \"member@example.com\"\n}",
+                            "options": {"raw": {"language": "json"}}
+                        },
+                        "url": {
+                            "raw": "{{apiBaseUrl}}/v2/auth/slack/request-code",
+                            "host": ["{{apiBaseUrl}}"],
+                            "path": ["v2", "auth", "slack", "request-code"]
+                        },
+                        "description": "Looks up an active F3 RVA Slack workspace member by email and sends a 10-minute 6-digit verification code via Slack DM (60s resend cooldown)."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Verify 6-Digit Slack DM Sign-In Code",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "if (pm.response.code === 200) {",
+                                    "    const data = pm.response.json();",
+                                    "    if (data.accessToken) {",
+                                    "        pm.environment.set('authToken', data.accessToken);",
+                                    "    }",
+                                    "    if (data.tempToken) {",
+                                    "        pm.environment.set('tempToken', data.tempToken);",
+                                    "    }",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {"key": "Content-Type", "value": "application/json", "type": "text"},
+                            {"key": "Accept", "value": "application/json", "type": "text"}
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"email\": \"member@example.com\",\n  \"code\": \"123456\"\n}",
+                            "options": {"raw": {"language": "json"}}
+                        },
+                        "url": {
+                            "raw": "{{apiBaseUrl}}/v2/auth/slack/verify-code",
+                            "host": ["{{apiBaseUrl}}"],
+                            "path": ["v2", "auth", "slack", "verify-code"]
+                        },
+                        "description": "Verifies the 6-digit Slack DM code and automatically stores accessToken (if linked) or tempToken (if first-time unlinked) in the active Postman environment."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Confirm First-Time Slack Member Link",
+                    "event": [
+                        {
+                            "listen": "test",
+                            "script": {
+                                "type": "text/javascript",
+                                "exec": [
+                                    "if (pm.response.code === 200) {",
+                                    "    const data = pm.response.json();",
+                                    "    if (data.accessToken) {",
+                                    "        pm.environment.set('authToken', data.accessToken);",
+                                    "    }",
+                                    "}"
+                                ]
+                            }
+                        }
+                    ],
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {"key": "Content-Type", "value": "application/json", "type": "text"},
+                            {"key": "Accept", "value": "application/json", "type": "text"}
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"tempToken\": \"{{tempToken}}\",\n  \"memberId\": 1\n}",
+                            "options": {"raw": {"language": "json"}}
+                        },
+                        "url": {
+                            "raw": "{{apiBaseUrl}}/v2/auth/slack/confirm-link",
+                            "host": ["{{apiBaseUrl}}"],
+                            "path": ["v2", "auth", "slack", "confirm-link"]
+                        },
+                        "description": "Links an unlinked Slack user to an F3 Member profile in MEMBER_SLACK and issues a 60-day session JWT."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "Get Current Authenticated User Profile (/v2/auth/me)",
+                    "request": {
+                        "method": "GET",
+                        "auth": {
+                            "type": "bearer",
+                            "bearer": [
+                                {"key": "token", "value": "{{authToken}}", "type": "string"}
+                            ]
+                        },
+                        "header": [{"key": "Accept", "value": "application/json", "type": "text"}],
+                        "url": {
+                            "raw": "{{apiBaseUrl}}/v2/auth/me",
+                            "host": ["{{apiBaseUrl}}"],
+                            "path": ["v2", "auth", "me"]
+                        },
+                        "description": "Returns the authenticated user's F3 member ID, F3 name, Slack user ID, and assigned roles."
+                    },
+                    "response": []
+                },
+                {
+                    "name": "[Deprecated] Legacy Slack OAuth Code Exchange",
+                    "request": {
+                        "method": "POST",
+                        "header": [
+                            {"key": "Content-Type", "value": "application/json", "type": "text"},
+                            {"key": "Accept", "value": "application/json", "type": "text"}
+                        ],
+                        "body": {
+                            "mode": "raw",
+                            "raw": "{\n  \"code\": \"legacy-oauth-code\",\n  \"redirectUri\": \"https://f3rva.org/auth/slack/callback\"\n}",
+                            "options": {"raw": {"language": "json"}}
+                        },
+                        "url": {
+                            "raw": "{{apiBaseUrl}}/v2/auth/slack",
+                            "host": ["{{apiBaseUrl}}"],
+                            "path": ["v2", "auth", "slack"]
+                        },
+                        "description": "DEPRECATED — scheduled for removal. Use POST /v2/auth/slack/request-code and POST /v2/auth/slack/verify-code instead."
                     },
                     "response": []
                 }
@@ -423,7 +571,7 @@ collection = {
                                 {"key": "role", "value": "admin", "description": "Optional role filter (e.g. admin)"}
                             ]
                         },
-                        "description": "Lists member role assignments from MEMBER_ROLE. Requires admin JWT obtained via Slack OAuth (/v2/auth/slack)."
+                        "description": "Lists member role assignments from MEMBER_ROLE. Requires admin JWT obtained via Slack DM verification (/v2/auth/slack/verify-code)."
                     },
                     "response": []
                 },
@@ -686,6 +834,12 @@ def create_environment(name: str, base_url: str) -> dict:
             },
             {
                 "key": "authToken",
+                "value": "",
+                "type": "secret",
+                "enabled": True
+            },
+            {
+                "key": "tempToken",
                 "value": "",
                 "type": "secret",
                 "enabled": True
