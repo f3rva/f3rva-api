@@ -485,6 +485,7 @@ def test_request_and_verify_code_linked_member_full_flow(
         mock_settings.return_value.slack_bot_token = "xoxb-test-token"
         mock_settings.return_value.slack_allowed_team_id = "T_RVA"
         mock_settings.return_value.jwt_secret_key = "test-jwt-secret-key-for-unit-testing-32-chars-long"
+        mock_settings.return_value.backblast_url_prefix = "https://dev.f3rva.org"
 
         req_res = client.post(
             "/v2/auth/slack/request-code",
@@ -504,6 +505,7 @@ def test_request_and_verify_code_linked_member_full_flow(
         # Extract 6-digit code from mocked Slack DM payload and ensure DB stores HMAC, not raw code
         assert len(sent_dm_payloads) == 1
         assert sent_dm_payloads[0]["channel"] == "U_SPLINTER"
+        assert "<https://dev.f3rva.org|dev.f3rva.org>" in sent_dm_payloads[0]["text"]
         match = re.search(r"`(\d{6})`", sent_dm_payloads[0]["text"])
         assert match is not None
         code = match.group(1)
@@ -579,6 +581,7 @@ def test_request_and_verify_code_unlinked_member_then_confirm_link(
         mock_settings.return_value.slack_bot_token = "xoxb-test-token"
         mock_settings.return_value.slack_allowed_team_id = "T_RVA"
         mock_settings.return_value.jwt_secret_key = "test-jwt-secret-key-for-unit-testing-32-chars-long"
+        mock_settings.return_value.backblast_url_prefix = "https://dev.f3rva.org"
 
         res1 = client.post("/v2/auth/slack/request-code", json={"email": "dingo@f3rva.org"})
         assert res1.status_code == 200
@@ -617,6 +620,7 @@ def test_request_code_anti_enumeration_and_cooldown_parity(
         mock_settings.return_value.slack_bot_token = "xoxb-test-token"
         mock_settings.return_value.slack_allowed_team_id = "T_RVA"
         mock_settings.return_value.jwt_secret_key = "test-jwt-secret-key-for-unit-testing-32-chars-long"
+        mock_settings.return_value.backblast_url_prefix = "https://dev.f3rva.org"
 
         res = client.post("/v2/auth/slack/request-code", json={"email": "stranger@example.com"})
         assert res.status_code == 200
@@ -674,6 +678,7 @@ def test_request_code_overwrites_after_cooldown_and_rejects_wrong_team_or_delete
         mock_settings.return_value.slack_bot_token = "xoxb-test-token"
         mock_settings.return_value.slack_allowed_team_id = "T_RVA"
         mock_settings.return_value.jwt_secret_key = "test-jwt-secret-key-for-unit-testing-32-chars-long"
+        mock_settings.return_value.backblast_url_prefix = "https://dev.f3rva.org"
 
         res = client.post("/v2/auth/slack/request-code", json={"email": "wrongteam@example.com"})
         assert res.status_code == 200

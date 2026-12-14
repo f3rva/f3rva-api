@@ -215,7 +215,12 @@ class SlackAuthService:
         code_hash = cls._hash_login_code(settings.jwt_secret_key, email_norm, code)
 
         # Dispatch DM first so transient network failures don't lock the user into a cooldown
-        cls._send_login_code_dm(settings.slack_bot_token, user_id, code)
+        cls._send_login_code_dm(
+            settings.slack_bot_token,
+            user_id,
+            code,
+            site_url=settings.backblast_url_prefix,
+        )
 
         cls._upsert_login_code_row(
             db,
@@ -691,12 +696,30 @@ class SlackAuthService:
             detail={"errorCode": 5002, "errorMessage": "Unable to verify Slack account right now. Please try again."},
         )
 
+    @staticmethod
+    def _format_site_link(site_url: str | None) -> str:
+        """Format an environment-specific clickable Slack mrkdwn link from BACKBLAST_URL_PREFIX."""
+        if isinstance(site_url, str):
+            clean = site_url.strip().rstrip("/")
+            if clean and not any(c in clean for c in ("<", ">", "|", " ", "\n", "\r", "\t")):
+                parsed = urllib.parse.urlsplit(clean)
+                if parsed.scheme in ("http", "https") and parsed.netloc:
+                    return f"<{clean}|{parsed.netloc}>"
+        return "<https://f3rva.org|f3rva.org>"
+
     @classmethod
-    def _send_login_code_dm(cls, bot_token: str, user_id: str, code: str) -> None:
+    def _send_login_code_dm(
+        cls,
+        bot_token: str,
+        user_id: str,
+        code: str,
+        site_url: str | None = None,
+    ) -> None:
         """Send a 6-digit verification code via Slack DM using chat.postMessage."""
+        site_link = cls._format_site_link(site_url)
         text_msg = (
             f"*F3 RVA Sign-In Code:* `{code}`\n"
-            "Enter this 6-digit code on f3rva.org to finish signing in. "
+            f"Enter this 6-digit code on {site_link} to finish signing in. "
             "It expires in 10 minutes.\n"
             "_Never share this code with anyone. If you didn't request it, you can safely ignore this message._"
         )
