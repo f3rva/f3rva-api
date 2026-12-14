@@ -506,7 +506,7 @@ def test_request_and_verify_code_linked_member_full_flow(
         assert len(sent_dm_payloads) == 1
         assert sent_dm_payloads[0]["channel"] == "U_SPLINTER"
         assert "<https://dev.f3rva.org|dev.f3rva.org>" in sent_dm_payloads[0]["text"]
-        match = re.search(r"`(\d{6})`", sent_dm_payloads[0]["text"])
+        match = re.search(r"```\n(\d{6})\n```", sent_dm_payloads[0]["text"])
         assert match is not None
         code = match.group(1)
 
@@ -571,7 +571,7 @@ def test_request_and_verify_code_unlinked_member_then_confirm_link(
         if "users.lookupByEmail" in url:
             return lookup_resp
         body = json.loads(getattr(req, "data", b"{}").decode("utf-8"))
-        m = re.search(r"`(\d{6})`", body["text"])
+        m = re.search(r"```\n(\d{6})\n```", body["text"])
         if m:
             captured_codes.append(m.group(1))
         return dm_resp

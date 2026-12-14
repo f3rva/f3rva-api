@@ -718,7 +718,7 @@ class SlackAuthService:
         """Send a 6-digit verification code via Slack DM using chat.postMessage."""
         site_link = cls._format_site_link(site_url)
         text_msg = (
-            f"*F3 RVA Sign-In Code:* `{code}`\n"
+            f"*F3 RVA Sign-In Code:*\n```\n{code}\n```\n"
             f"Enter this 6-digit code on {site_link} to finish signing in. "
             "It expires in 10 minutes.\n"
             "_Never share this code with anyone. If you didn't request it, you can safely ignore this message._"
