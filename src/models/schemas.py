@@ -342,12 +342,65 @@ class ErrorResponse(BaseModel):
 
 
 class SlackAuthRequest(BaseModel):
-    """Request payload for exchanging Slack OAuth code."""
+    """Deprecated: Request payload for exchanging legacy Slack OAuth code."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    code: str = Field(..., description="Authorization code from Slack OAuth redirect")
-    redirect_uri: str = Field(..., alias="redirectUri", description="OAuth redirect URI used in initiation")
+    code: str = Field(..., description="Deprecated: Authorization code from Slack OAuth redirect")
+    redirect_uri: str = Field(..., alias="redirectUri", description="Deprecated: OAuth redirect URI used in initiation")
+
+
+class SlackCodeRequest(BaseModel):
+    """Request payload to dispatch a 6-digit verification code via Slack DM."""
+
+    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True, extra="forbid")
+
+    email: str = Field(
+        ...,
+        min_length=3,
+        max_length=254,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+        description="Email address associated with the member's F3 RVA Slack account",
+    )
+
+
+class SlackCodeSentResponse(BaseModel):
+    """Response returned after requesting a Slack DM login verification code."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    message: str = Field(..., description="Generic confirmation message (anti-enumeration safe)")
+    expires_in: int = Field(
+        ...,
+        alias="expiresIn",
+        serialization_alias="expiresIn",
+        description="Verification code validity window in seconds",
+    )
+    resend_cooldown_seconds: int = Field(
+        ...,
+        alias="resendCooldownSeconds",
+        serialization_alias="resendCooldownSeconds",
+        description="Minimum cooldown in seconds before requesting another code for the same email",
+    )
+
+
+class SlackCodeVerifyRequest(BaseModel):
+    """Request payload to verify a 6-digit Slack DM login code."""
+
+    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True, extra="forbid")
+
+    email: str = Field(
+        ...,
+        min_length=3,
+        max_length=254,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+        description="Email address used when requesting the login code",
+    )
+    code: str = Field(
+        ...,
+        pattern=r"^\d{6}$",
+        description="6-digit numeric verification code received via Slack DM",
+    )
 
 
 class SlackUserProfile(BaseModel):

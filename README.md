@@ -43,11 +43,11 @@ f3rva-api/
 │   │   ├── database.py                # SQLAlchemy engine pool and session lifecycle management
 │   │   └── version.py                 # Dynamic Git tag and package version resolution
 │   ├── models/
-│   │   ├── workout.py                 # SQLAlchemy 2.0 ORM models (WORKOUT, AO, MEMBER, MEMBER_SLACK, etc.)
+│   │   ├── workout.py                 # SQLAlchemy 2.0 ORM models (WORKOUT, AO, MEMBER, MEMBER_SLACK, SLACK_LOGIN_CODE, etc.)
 │   │   └── schemas.py                 # Pydantic v2 request & response DTOs
 │   ├── routers/                       # Controller layer (thin routers)
 │   │   ├── schedule.py                # /schedule (live F3 Nation schedule proxy)
-│   │   ├── auth.py                    # /v2/auth (Slack OAuth login, link confirmation, user profile)
+│   │   ├── auth.py                    # /v2/auth (Slack DM 6-digit code login, link confirmation, user profile, deprecated OAuth)
 │   │   ├── workouts.py                # /v2/workouts (read, filter, structured add/edit, delete, aos list)
 │   │   ├── members.py                 # /v2/members (alphabetical list, profiles, stats, lookup)
 │   │   ├── reports.py                 # /v2/reports (attendance, AO averages, day-of-week, streakers)
@@ -57,7 +57,7 @@ f3rva-api/
 │   │   ├── ai_summary_service.py      # AWS Bedrock Converse API movie-trailer teasers & shared Bedrock client
 │   │   ├── weekly_summary_service.py  # Weekly workout & announcement digest aggregation for #1st-f-fitness
 │   │   ├── schedule_service.py        # Upstream F3 Nation API integration & event transformations
-│   │   ├── slack_auth_service.py      # Slack OAuth OIDC exchange, team ID verification & member linking
+│   │   ├── slack_auth_service.py      # Slack DM 6-digit verification codes, team ID verification & member linking
 │   │   ├── slack_notification_service.py# Block Kit backblast summaries dispatched to #backblasts
 │   │   ├── email_service.py           # AWS SES email notifications for alias requests & approvals
 │   │   ├── workout_service.py         # Derived table pagination & backblast queries (<15ms)
@@ -74,7 +74,7 @@ f3rva-api/
     ├── test_weekly_summary_service.py # Weekly digest aggregation, admin endpoint & EventBridge routing tests
     ├── test_health.py                 # Health checks, docs, CORS & Mangum Lambda adapter
     ├── test_schedule.py               # Schedule API transformation, caching, and error handling
-    ├── test_slack_auth.py             # Slack OAuth exchange, workspace enforcement & link confirmation
+    ├── test_slack_auth.py             # Slack DM 6-digit OTP verification, anti-enumeration cooldowns & link confirmation
     ├── test_slack_notifications.py    # Block Kit message formatting & Slack WebClient dispatch
     ├── test_email_service.py          # AWS SES alias request & approval email notification tests
     ├── test_workouts.py               # Workouts filtering, pagination & 404 handling
@@ -123,9 +123,10 @@ The API strictly reads configuration from OS environment variables, local `.env`
 | `DB_POOL_RECYCLE` | Optional | Connection recycle duration in seconds (idle timeout prevention) | `300` (default: `300`) |
 | `JWT_SECRET_KEY` | **Yes** | Secret key for signing stateless JWT tokens | 32+ character random secret |
 | `F3_NATION_API_KEY` | Optional | API key for upstream F3 Nation schedule sync | `f3_...` |
-| `SLACK_CLIENT_ID` | Optional | Slack App Client ID for Sign in with Slack | OAuth client ID |
-| `SLACK_CLIENT_SECRET` | Optional | Slack App Client Secret for Sign in with Slack | OAuth client secret |
-| `SLACK_BOT_TOKEN` | Optional | Slack Bot Token for backblast channel notifications | `xoxb-...` |
+| `SLACK_BOT_TOKEN` | **Yes** | Slack Bot Token (`xoxb-...`) for DM 6-digit login codes (`users:read.email`, `chat:write`) and channel notifications | `xoxb-...` |
+| `SLACK_ALLOWED_TEAM_ID` | Optional | Allowed Slack Workspace Team ID for member sign-in | `T0123456789` |
+| `SLACK_CLIENT_ID` | Deprecated | Legacy Slack App Client ID (`POST /v2/auth/slack` is deprecated) | OAuth client ID |
+| `SLACK_CLIENT_SECRET` | Deprecated | Legacy Slack App Client Secret (`POST /v2/auth/slack` is deprecated) | OAuth client secret |
 | `SLACK_BACKBLAST_CHANNEL_ID` | Optional | Channel ID for backblast notification cards | `C0123456789` |
 | `SLACK_FITNESS_CHANNEL_ID` | Optional | Channel ID for `#1st-f-fitness` weekly digest posts | `C0123456789` |
 | `BEDROCK_MODEL_ID_POST_TEASER` | Optional | AWS Bedrock model or inference profile ID for per-post movie-trailer subtitles | `global.anthropic.claude-haiku-4-5-20251001-v1:0` |
@@ -210,37 +211,33 @@ Alternatively, in the AWS Console: Navigate to **CloudFront > Distributions** an
 
 ---
 
-## 7. Slack OAuth & Notification Configuration
+## 7. Slack DM Verification & Notification Configuration
 
-### Slack App Permissions & Redirect URLs (api.slack.com/apps)
-1. **OAuth & Permissions > Redirect URLs**:
-   - Add frontend callback URLs (Slack requires `https://`):
-     - `https://localhost:3000/auth/slack/callback` (local frontend dev server)
-     - `https://dev.f3rva.org/auth/slack/callback`
-     - `https://f3rva.org/auth/slack/callback`
-   - Click **Save URLs**.
-2. **OAuth & Permissions > Scopes**:
+Website authentication uses a **Slack DM 6-Digit Verification Code** flow (`POST /v2/auth/slack/request-code` and `POST /v2/auth/slack/verify-code`) rather than browser OAuth redirects, avoiding mobile OS Universal Link / App Link loops. Legacy `POST /v2/auth/slack` is marked **deprecated** and scheduled for removal.
+
+### Slack App Permissions (api.slack.com/apps)
+1. **OAuth & Permissions > Scopes**:
    - **Bot Token Scopes**:
-     - `chat:write` (dispatches Block Kit backblast summaries to the backblast channel)
+     - `users:read.email` (required for `users.lookupByEmail` during login code requests)
+     - `chat:write` (required for dispatching 6-digit login code DMs and `#backblasts` / `#1st-f-fitness` cards)
      - `users:read`
-     - `users:read.email`
      - `users.profile:read`
    - **User Token Scopes**:
-     - Leave **empty**.
-   > [!IMPORTANT]
-   > Do **NOT** add `openid`, `profile`, or `email` to Bot Token Scopes or User Token Scopes under Workspace Scopes. OpenID Connect scopes are requested dynamically during user sign-in via the authorize URL. Adding them to workspace token scopes will cause Slack to reject installation with `"Invalid permissions requested"`.
-3. **Reinstall App**:
-   - Click **Reinstall to Workspace** and authorize the updated bot scopes.
+     - Leave **empty** (unless used separately by `f3rva-slack-app`).
+   > [!NOTE]
+   > Frontend OAuth Redirect URLs (`/auth/slack/callback`) are no longer used by `f3rva-website`.
+2. **Reinstall App**:
+   - Click **Reinstall to Workspace** whenever scopes change so `SLACK_BOT_TOKEN` picks up the updated permissions.
 
 ### AWS SSM Parameter Store Variables
 Store the following parameters under `/f3rva/dev/` and `/f3rva/prod/`:
 
 | Parameter Name | Description | Example Dev | Example Prod |
 | :--- | :--- | :--- | :--- |
-| `slack_client_id` | Slack App Client ID | `123456.dev...` | `123456.prod...` |
-| `slack_client_secret` | Slack App Client Secret | `secret_dev...` | `secret_prod...` |
-| `slack_bot_token` | Bot User OAuth Token (`xoxb-...`) | `xoxb-dev...` | `xoxb-prod...` |
+| `slack_bot_token` | Bot User OAuth Token (`xoxb-...`) for DM login codes & channel posts | `xoxb-dev...` | `xoxb-prod...` |
 | `slack_allowed_team_id` | Enforced Workspace Team ID | `T_DEV_123` | `T_PROD_456` |
+| `slack_client_id` | *(Deprecated)* Legacy Slack App Client ID | `123456.dev...` | `123456.prod...` |
+| `slack_client_secret` | *(Deprecated)* Legacy Slack App Client Secret | `secret_dev...` | `secret_prod...` |
 | `slack_backblast_channel_id` | Slack Channel ID for Backblasts | `C_DEV_TEST` | `C_PROD_BACKBLASTS` |
 | `slack_fitness_channel_id` | Slack Channel ID for `#1st-f-fitness` Weekly Digests | `C_DEV_FITNESS` | `C_PROD_FITNESS` |
 | `backblast_url_prefix` | Base URL prefix for backblast permalinks | `https://dev.f3rva.org` | `https://f3rva.org` |

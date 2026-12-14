@@ -38,11 +38,11 @@ src/
 │   ├── database.py                      # SQLAlchemy 2.0 engine, SessionLocal & get_db dependency
 │   └── version.py                       # Dynamic Git tag and package version resolution
 ├── models/                              # Data definitions
-│   ├── workout.py                       # SQLAlchemy 2.0 ORM models (WORKOUT, AO, MEMBER, MEMBER_SLACK, etc.)
+│   ├── workout.py                       # SQLAlchemy 2.0 ORM models (WORKOUT, AO, MEMBER, MEMBER_SLACK, SLACK_LOGIN_CODE, etc.)
 │   └── schemas.py                       # Pydantic v2 request & response schemas
 ├── routers/                             # Controller layer (Thin Routers)
 │   ├── schedule.py                      # /schedule (F3 Nation proxy)
-│   ├── auth.py                          # /v2/auth (Slack OAuth login, link confirmation, user profile)
+│   ├── auth.py                          # /v2/auth (Slack DM 6-digit code login, link confirmation, user profile, deprecated OAuth)
 │   ├── workouts.py                      # /v2/workouts (read, filter, structured add/edit, delete, aos list)
 │   ├── members.py                       # /v2/members (profiles, stats, workout history, lookup)
 │   ├── reports.py                       # /v2/reports (attendance, AO averages, day-of-week, streakers)
@@ -52,7 +52,7 @@ src/
 │   ├── ai_summary_service.py            # AWS Bedrock Converse API movie-trailer teasers & shared Bedrock client
 │   ├── weekly_summary_service.py        # Weekly workout & announcement digest aggregation for #1st-f-fitness
 │   ├── schedule_service.py              # Upstream F3 Nation API integration & event transformations
-│   ├── slack_auth_service.py            # Slack OAuth OIDC exchange, team ID verification & member linking
+│   ├── slack_auth_service.py            # Slack DM 6-digit verification codes, team ID verification & member linking
 │   ├── slack_notification_service.py    # Block Kit backblast summaries dispatched to #backblasts
 │   ├── email_service.py                 # AWS SES email notifications for alias requests & approvals
 │   ├── workout_service.py               # Workout query composition & pagination math
@@ -99,7 +99,7 @@ AI agents MUST adhere unconditionally to the **OWASP API Security Top 10** stand
 * **JWT Signing**: Use **HS256** with high-entropy (256-bit) signing secrets stored in AWS SSM Parameter Store / `.env`.
 * **Token Transport**: Tokens must only be accepted via the `Authorization: Bearer <token>` HTTP header. Never accept tokens via URL query parameters (preventing token leakage in logs and browser history).
 * **Token Expiration**: Enforce strict expiration timestamps (`exp` claim) with clock skew validation.
-* **Safe Password Verification**: Compare admin password hashes using constant-time comparison (`secrets.compare_digest`) to prevent timing attacks.
+* **Safe Password & OTP Verification**: Hash one-time Slack DM login codes with keyed HMAC-SHA256 (`SLACK_LOGIN_CODE`), enforce single-use consumption, 10-minute expiration, 5-attempt lockout, 60-second anti-enumeration resend cooldowns, and constant-time comparison (`secrets.compare_digest`) to prevent timing and brute-force attacks.
 
 ### C. OWASP API3: Broken Object Property Level Authorization & Mass Assignment
 * Always use explicit **Pydantic v2 DTOs** for request bodies.

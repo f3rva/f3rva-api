@@ -87,11 +87,20 @@ class Settings(BaseSettings):
     f3_region_id: str | None = Field(default=None, description="F3 Nation Region ID for Richmond VA")
     client_id: str | None = Field(default=None, description="Client identifier for upstream F3 Nation API")
 
-    # Slack Integration & OAuth
-    slack_client_id: str | None = Field(default=None, description="Slack App Client ID for OAuth")
-    slack_client_secret: str | None = Field(default=None, description="Slack App Client Secret for OAuth")
-    slack_bot_token: str | None = Field(default=None, description="Slack App Bot User OAuth Token (xoxb-...)")
-    slack_allowed_team_id: str | None = Field(default=None, description="Allowed Slack Team/Workspace ID (e.g., f3-rva-workspace)")
+    # Slack Integration & Authentication
+    slack_client_id: str | None = Field(
+        default=None, description="Deprecated: Legacy Slack App Client ID for OAuth"
+    )
+    slack_client_secret: str | None = Field(
+        default=None, description="Deprecated: Legacy Slack App Client Secret for OAuth"
+    )
+    slack_bot_token: str | None = Field(
+        default=None,
+        description="Slack App Bot User OAuth Token (xoxb-...) for DM login codes (users:read.email, chat:write) and channel notifications",
+    )
+    slack_allowed_team_id: str | None = Field(
+        default=None, description="Allowed Slack Team/Workspace ID (e.g., f3-rva-workspace)"
+    )
     slack_backblast_channel_id: str | None = Field(default=None, description="Slack Channel ID for #backblasts notifications")
     slack_fitness_channel_id: str | None = Field(default=None, description="Slack Channel ID for #1st-f-fitness weekly digest posts")
 
