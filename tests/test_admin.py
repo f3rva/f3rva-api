@@ -15,6 +15,7 @@ from src.models.workout import (
     Member,
     MemberAlias,
     MemberAliasAudit,
+    MemberAliasRequest,
     MemberRole,
     MemberSlack,
     Workout,
@@ -158,10 +159,10 @@ def test_admin_role_validation_and_self_revoke_guard(client: TestClient, db_sess
 
 
 def test_merge_members_reconciles_member_roles(client: TestClient, db_session: Session) -> None:
-    """Verify merging members transfers MEMBER_ROLE entries and resolves conflicts cleanly."""
+    """Verify merging members transfers non-admin MEMBER_ROLE entries and resolves conflicts cleanly."""
     seed_admin_test_data(db_session)
-    # Give Member 2 (Wild Dingo) admin role and merge into Member 3 (Lab Rat, who has no roles yet)
-    db_session.add(MemberRole(member_id=2, role="admin", granted_by=1))
+    # Give Member 2 (Wild Dingo) moderator role and merge into Member 3 (Lab Rat, who has no roles yet)
+    db_session.add(MemberRole(member_id=2, role="moderator", granted_by=1))
     db_session.commit()
 
     admin_token = create_access_token(
@@ -174,8 +175,8 @@ def test_merge_members_reconciles_member_roles(client: TestClient, db_session: S
     )
     assert merge_res.status_code == 200
 
-    # Verify Member 3 inherited the 'admin' role from Member 2
-    inherited_role = db_session.query(MemberRole).filter_by(member_id=3, role="admin").first()
+    # Verify Member 3 inherited the 'moderator' role from Member 2
+    inherited_role = db_session.query(MemberRole).filter_by(member_id=3, role="moderator").first()
     assert inherited_role is not None
 
 
@@ -574,5 +575,108 @@ def test_moderator_role_permissions_and_restrictions(client: TestClient, db_sess
         headers={"Authorization": f"Bearer {moderator_token}"},
     )
     assert roles_delete.status_code == 403
+
+
+def test_moderator_cannot_merge_admin_via_direct_merge(client: TestClient, db_session: Session) -> None:
+    """Verify a moderator cannot escalate to admin or delete an admin account via direct merge."""
+    seed_admin_test_data(db_session)
+    db_session.add(MemberRole(member_id=3, role="moderator", granted_by=1))
+    db_session.commit()
+
+    moderator_token = create_access_token(
+        data={"sub": "U_MOD", "member_id": 3, "f3_name": "Lab Rat", "role": "moderator", "roles": ["moderator", "member"]}
+    )
+
+    merge_res = client.post(
+        "/v2/admin/members/merge",
+        json={"primaryMemberId": 3, "aliasMemberId": 1},
+        headers={"Authorization": f"Bearer {moderator_token}"},
+    )
+    assert merge_res.status_code == 403
+    assert merge_res.json()["errorCode"] == 4003
+
+    # Verify admin Member 1 still exists with admin role and Member 3 did NOT acquire admin
+    assert db_session.query(Member).filter_by(member_id=1).first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=1, role="admin").first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=3, role="admin").first() is None
+
+
+def test_moderator_cannot_merge_admin_via_approve_alias(client: TestClient, db_session: Session) -> None:
+    """Verify a moderator cannot escalate to admin by submitting and approving an alias request."""
+    seed_admin_test_data(db_session)
+    db_session.add(MemberRole(member_id=3, role="moderator", granted_by=1))
+    db_session.commit()
+
+    moderator_token = create_access_token(
+        data={"sub": "U_MOD", "member_id": 3, "f3_name": "Lab Rat", "role": "moderator", "roles": ["moderator", "member"]}
+    )
+
+    req_res = client.post(
+        "/v2/aliases/request",
+        json={"primaryMemberId": 3, "aliasMemberId": 1},
+        headers={"Authorization": f"Bearer {moderator_token}"},
+    )
+    assert req_res.status_code == 201
+
+    approve_res = client.post(
+        "/v2/admin/aliases/approve/3/1",
+        headers={"Authorization": f"Bearer {moderator_token}"},
+    )
+    assert approve_res.status_code == 403
+    assert approve_res.json()["errorCode"] == 4003
+
+    # Verify admin Member 1 still exists with admin role, request remains pending, and Member 3 did not escalate
+    assert db_session.query(Member).filter_by(member_id=1).first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=1, role="admin").first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=3, role="admin").first() is None
+    pending_req = db_session.query(MemberAliasRequest).filter_by(primary_id=3, alias_id=1).first()
+    assert pending_req is not None
+    assert pending_req.status == "pending"
+
+
+def test_moderator_cannot_merge_other_moderator(client: TestClient, db_session: Session) -> None:
+    """Verify a moderator cannot merge another member account that holds an elevated role."""
+    seed_admin_test_data(db_session)
+    db_session.add(MemberRole(member_id=2, role="moderator", granted_by=1))
+    db_session.add(MemberRole(member_id=3, role="moderator", granted_by=1))
+    db_session.commit()
+
+    moderator_token = create_access_token(
+        data={"sub": "U_MOD", "member_id": 3, "f3_name": "Lab Rat", "role": "moderator", "roles": ["moderator", "member"]}
+    )
+
+    merge_res = client.post(
+        "/v2/admin/members/merge",
+        json={"primaryMemberId": 3, "aliasMemberId": 2},
+        headers={"Authorization": f"Bearer {moderator_token}"},
+    )
+    assert merge_res.status_code == 403
+    assert merge_res.json()["errorCode"] == 4003
+    assert db_session.query(Member).filter_by(member_id=2).first() is not None
+
+
+def test_admin_cannot_merge_alias_holding_admin_role(client: TestClient, db_session: Session) -> None:
+    """Verify even an admin cannot silently transfer or delete an admin role via member merge."""
+    seed_admin_test_data(db_session)
+    db_session.add(MemberRole(member_id=2, role="admin", granted_by=1))
+    db_session.commit()
+
+    admin_token = create_access_token(
+        data={"sub": "U_ADMIN", "member_id": 1, "f3_name": "Dingo", "role": "admin", "roles": ["admin", "member"]}
+    )
+
+    merge_res = client.post(
+        "/v2/admin/members/merge",
+        json={"primaryMemberId": 3, "aliasMemberId": 2},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert merge_res.status_code == 400
+    assert merge_res.json()["errorCode"] == 4007
+
+    # Verify Member 2 still exists with admin role and Member 3 did NOT acquire admin
+    assert db_session.query(Member).filter_by(member_id=2).first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=2, role="admin").first() is not None
+    assert db_session.query(MemberRole).filter_by(member_id=3, role="admin").first() is None
+
 
 

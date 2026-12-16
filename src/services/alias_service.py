@@ -160,7 +160,9 @@ class AliasService:
 
     @classmethod
     @timed_service
-    def approve_alias(cls, db: Session, primary_id: int, alias_id: int) -> AliasRequestResponse:
+    def approve_alias(
+        cls, db: Session, primary_id: int, alias_id: int, acting_is_admin: bool = False
+    ) -> AliasRequestResponse:
         """Approve alias request: reassign workouts, generate audit trail, register alias, and delete duplicate member."""
         pending_req = db.execute(
             select(MemberAliasRequest).where(
@@ -191,7 +193,9 @@ class AliasService:
                 detail={"errorCode": 2006, "errorMessage": f"Alias request is already {existing_any.status}."},
             )
 
-        res = cls._execute_member_merge(db=db, primary_id=primary_id, alias_id=alias_id)
+        res = cls._execute_member_merge(
+            db=db, primary_id=primary_id, alias_id=alias_id, acting_is_admin=acting_is_admin
+        )
         cls._transition_request_status(db, primary_id, alias_id, "approved")
         db.commit()
 
@@ -207,9 +211,13 @@ class AliasService:
 
     @classmethod
     @timed_service
-    def direct_merge(cls, db: Session, primary_id: int, alias_id: int) -> AliasRequestResponse:
+    def direct_merge(
+        cls, db: Session, primary_id: int, alias_id: int, acting_is_admin: bool = False
+    ) -> AliasRequestResponse:
         """Directly merge two members by an admin without requiring a prior pending request."""
-        res = cls._execute_member_merge(db=db, primary_id=primary_id, alias_id=alias_id)
+        res = cls._execute_member_merge(
+            db=db, primary_id=primary_id, alias_id=alias_id, acting_is_admin=acting_is_admin
+        )
         # If a pending request happened to exist for them, mark it approved
         pending_req = db.execute(
             select(MemberAliasRequest).where(
@@ -224,7 +232,9 @@ class AliasService:
         return res
 
     @classmethod
-    def _execute_member_merge(cls, db: Session, primary_id: int, alias_id: int) -> AliasRequestResponse:
+    def _execute_member_merge(
+        cls, db: Session, primary_id: int, alias_id: int, acting_is_admin: bool = False
+    ) -> AliasRequestResponse:
         """Internal helper to atomically merge attendance records, generate audit trails, and delete duplicate member."""
         if primary_id == alias_id:
             raise HTTPException(
@@ -239,6 +249,27 @@ class AliasService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"errorCode": 2001, "errorMessage": "One or more members in this merge request do not exist."},
+            )
+
+        # Prevent vertical privilege escalation and silent admin deletion before mutating any state
+        alias_roles = db.execute(
+            select(MemberRole).where(MemberRole.member_id == alias_id)
+        ).scalars().all()
+        if alias_roles and not acting_is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "errorCode": 4003,
+                    "errorMessage": "Only an administrator can merge a member account that holds elevated roles.",
+                },
+            )
+        if any(r.role == "admin" for r in alias_roles):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "errorCode": 4007,
+                    "errorMessage": "Revoke the administrator role from the alias member explicitly before merging.",
+                },
             )
 
         alias_name = alias_member.f3_name
@@ -340,10 +371,7 @@ class AliasService:
                 a_slack.member_id = primary_id
         db.flush()
 
-        # 6b. Handle MEMBER_ROLE mapping merge
-        alias_roles = db.execute(
-            select(MemberRole).where(MemberRole.member_id == alias_id)
-        ).scalars().all()
+        # 6b. Handle MEMBER_ROLE mapping merge (reusing alias_roles validated above)
         for a_role in alias_roles:
             primary_role = db.execute(
                 select(MemberRole).where(
