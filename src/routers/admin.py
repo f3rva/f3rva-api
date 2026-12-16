@@ -21,7 +21,7 @@ from src.models.schemas import (
 from src.services.alias_service import AliasService
 from src.services.role_service import RoleService
 from src.services.weekly_summary_service import WeeklySummaryService
-from src.utils.security import get_current_admin, get_current_moderator_or_admin
+from src.utils.security import get_current_admin, get_current_moderator_or_admin, has_admin_role
 
 router = APIRouter()
 
@@ -69,7 +69,10 @@ def approve_alias_request(
 ) -> AliasRequestResponse:
     """Approve alias request and merge records."""
     return AliasService.approve_alias(
-        db=db, primary_id=primary_member_id, alias_id=alias_member_id
+        db=db,
+        primary_id=primary_member_id,
+        alias_id=alias_member_id,
+        acting_is_admin=has_admin_role(current_admin),
     )
 
 
@@ -120,6 +123,7 @@ def direct_merge_members(
         db=db,
         primary_id=payload.primary_member_id,
         alias_id=payload.alias_member_id,
+        acting_is_admin=has_admin_role(current_admin),
     )
 
 
