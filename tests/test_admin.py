@@ -224,7 +224,7 @@ def test_submit_alias_claim_request_forbidden_for_other_member(client: TestClien
 def test_submit_alias_claim_request_admin_allowed_for_any_member(client: TestClient, db_session: Session) -> None:
     """Verify POST /v2/aliases/request allows admin to submit request for any member."""
     seed_admin_test_data(db_session)
-    admin_token = create_access_token(data={"sub": "admin", "role": "admin"})
+    admin_token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
 
     response = client.post(
         "/v2/aliases/request",
@@ -315,7 +315,7 @@ def test_get_pending_alias_requests_unauthorized_without_token(client: TestClien
 def test_get_pending_alias_requests_with_jwt(client: TestClient, db_session: Session) -> None:
     """Verify GET /v2/admin/aliases/requests returns pending requests for authenticated admin."""
     seed_admin_test_data(db_session)
-    admin_token = create_access_token(data={"sub": "admin", "role": "admin"})
+    admin_token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     client.post(
         "/v2/aliases/request",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
@@ -333,14 +333,14 @@ def test_get_pending_alias_requests_with_jwt(client: TestClient, db_session: Ses
 def test_approve_alias_request_merges_records(client: TestClient, db_session: Session) -> None:
     """Verify POST /v2/admin/aliases/approve/{primary_id}/{alias_id} reassigns workouts, creates audit, and merges member."""
     seed_admin_test_data(db_session)
-    admin_token = create_access_token(data={"sub": "admin", "role": "admin"})
+    admin_token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     client.post(
         "/v2/aliases/request",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
 
-    token = create_access_token(data={"sub": "admin", "role": "admin"})
+    token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     approve_res = client.post(
         "/v2/admin/aliases/approve/1/2",
         headers={"Authorization": f"Bearer {token}"},
@@ -372,7 +372,7 @@ def test_approve_alias_request_merges_records(client: TestClient, db_session: Se
 def test_reject_alias_request(client: TestClient, db_session: Session) -> None:
     """Verify POST /v2/admin/aliases/reject/{primary_id}/{alias_id} marks status as rejected."""
     seed_admin_test_data(db_session)
-    admin_token = create_access_token(data={"sub": "admin", "role": "admin"})
+    admin_token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     client.post(
         "/v2/aliases/request",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
@@ -391,7 +391,7 @@ def test_direct_merge_members(client: TestClient, db_session: Session) -> None:
     """Verify POST /v2/admin/members/merge merges members directly without requiring prior request."""
     seed_admin_test_data(db_session)
 
-    token = create_access_token(data={"sub": "admin", "role": "admin"})
+    token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     merge_res = client.post(
         "/v2/admin/members/merge",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
@@ -434,7 +434,7 @@ def test_merge_members_resolves_member_slack_conflicts(client: TestClient, db_se
     db_session.add(MemberSlack(member_id=2, slack_team_id="T_PROD", slack_user_id="U_ALIAS", slack_display_name="Wild Dingo"))
     db_session.commit()
 
-    token = create_access_token(data={"sub": "admin", "role": "admin"})
+    token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     merge_res = client.post(
         "/v2/admin/members/merge",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
@@ -455,7 +455,7 @@ def test_merge_members_reassigns_single_member_slack(client: TestClient, db_sess
     db_session.add(MemberSlack(member_id=2, slack_team_id="T_PROD", slack_user_id="U_ALIAS_ONLY", slack_display_name="Wild Dingo"))
     db_session.commit()
 
-    token = create_access_token(data={"sub": "admin", "role": "admin"})
+    token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     merge_res = client.post(
         "/v2/admin/members/merge",
         json={"primaryMemberId": 1, "aliasMemberId": 2},
@@ -485,7 +485,7 @@ def test_admin_endpoint_forbidden_for_non_admin_member(client: TestClient, db_se
 def test_admin_endpoint_forbidden_for_token_without_role(client: TestClient, db_session: Session) -> None:
     """Verify GET /v2/admin/aliases/requests rejects token missing admin role with 403."""
     seed_admin_test_data(db_session)
-    token_without_role = create_access_token(data={"sub": "user_without_role"})
+    token_without_role = create_access_token(data={"sub": "user_without_role", "member_id": 2})
 
     response = client.get(
         "/v2/admin/aliases/requests",
