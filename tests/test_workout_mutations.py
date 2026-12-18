@@ -23,7 +23,7 @@ def auth_headers() -> dict[str, str]:
 @pytest.fixture
 def admin_headers() -> dict[str, str]:
     """Generate admin test bearer auth headers."""
-    token = create_access_token(data={"sub": "admin", "role": "admin"})
+    token = create_access_token(data={"sub": "admin", "member_id": 1, "role": "admin"})
     return {"Authorization": f"Bearer {token}"}
 
 

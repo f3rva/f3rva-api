@@ -467,6 +467,7 @@ class SlackAuthService:
                     "f3_name": member.f3_name,
                     "role": primary_role,
                     "roles": roles,
+                    "type": "access",
                 },
                 expires_delta=MEMBER_SESSION_DURATION,
             )
@@ -602,6 +603,7 @@ class SlackAuthService:
                 "f3_name": member.f3_name,
                 "role": primary_role,
                 "roles": roles,
+                "type": "access",
             },
             expires_delta=MEMBER_SESSION_DURATION,
         )

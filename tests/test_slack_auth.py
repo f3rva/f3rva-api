@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.models.workout import AO, Member, MemberAlias, MemberRole, MemberSlack, SlackLoginCode
-from src.utils.security import create_access_token
+from src.utils.security import create_access_token, decode_access_token
 
 
 def test_get_all_aos_endpoint(client: TestClient, db_session: Session) -> None:
@@ -378,6 +378,7 @@ def test_slack_login_with_member_role_admin_grants_admin_jwt(client: TestClient,
         assert data["user"]["role"] == "admin"
         assert "admin" in data["user"]["roles"]
         assert "member" in data["user"]["roles"]
+        assert decode_access_token(data["accessToken"])["type"] == "access"
 
 
 def test_get_current_user_profile_missing_token_401(client: TestClient) -> None:
@@ -802,3 +803,58 @@ def test_request_code_error_handling_missing_token_missing_scope_and_dm_failure(
             select(SlackLoginCode).where(SlackLoginCode.email_normalized == "a@b.com")
         ).scalar_one_or_none()
         assert row is None
+
+
+def test_temp_link_token_rejected_on_protected_endpoints_but_accepted_for_confirm_link(
+    client: TestClient, db_session: Session
+) -> None:
+    """Verify slack_temp_link tokens are rejected with 401 on normal API endpoints."""
+    member = Member(f3_name="Swag")
+    ao = AO(description="Dogpile", slug="dogpile")
+    db_session.add_all([member, ao])
+    db_session.commit()
+
+    temp_token = create_access_token(
+        data={
+            "sub": "U_SWAG_TEMP",
+            "team_id": "T_PROD",
+            "display_name": "Swag",
+            "real_name": "Dave",
+            "email": "swag@example.com",
+            "type": "slack_temp_link",
+        }
+    )
+    headers = {"Authorization": f"Bearer {temp_token}"}
+
+    workout_res = client.post(
+        "/v2/workouts",
+        json={
+            "title": "Test Backblast",
+            "workoutDate": "2026-12-01",
+            "ao": {"aoId": ao.ao_id},
+            "qs": ["Swag"],
+            "pax": ["Swag"],
+            "body": "<p>Solid beatdown</p>",
+        },
+        headers=headers,
+    )
+    assert workout_res.status_code == 401
+    assert workout_res.json()["errorCode"] == 4010
+
+    me_res = client.get("/v2/auth/me", headers=headers)
+    assert me_res.status_code == 401
+    assert me_res.json()["errorCode"] == 4010
+
+    admin_res = client.get("/v2/admin/aliases/requests", headers=headers)
+    assert admin_res.status_code == 401
+    assert admin_res.json()["errorCode"] == 4010
+
+    # Confirm the exact same temp_token still works for its intended confirm-link flow
+    confirm_res = client.post(
+        "/v2/auth/slack/confirm-link",
+        json={"tempToken": temp_token, "memberId": member.member_id},
+    )
+    assert confirm_res.status_code == 200
+    session_token = confirm_res.json()["accessToken"]
+    assert decode_access_token(session_token)["type"] == "access"
+

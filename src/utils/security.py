@@ -71,6 +71,12 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"errorCode": 4010, "errorMessage": "Invalid token subject."},
         )
+    token_type = payload.get("type")
+    if token_type not in (None, "access") or payload.get("member_id") is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"errorCode": 4010, "errorMessage": "Invalid or scoped authentication token."},
+        )
     return payload
 
 

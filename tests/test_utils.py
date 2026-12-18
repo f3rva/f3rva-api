@@ -107,3 +107,42 @@ def test_get_current_user_missing_subject_raises_401() -> None:
     assert "Invalid token subject" in str(exc_info.value.detail["errorMessage"])
 
 
+def test_get_current_user_rejects_slack_temp_link_token_with_401() -> None:
+    """Verify get_current_user rejects slack_temp_link tokens even if member_id is present."""
+    for extra in ({}, {"member_id": 1}):
+        token = create_access_token(data={"sub": "U12345", "type": "slack_temp_link", **extra})
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+
+        with pytest.raises(HTTPException) as exc_info:
+            get_current_user(creds)
+        assert exc_info.value.status_code == 401
+        assert isinstance(exc_info.value.detail, dict)
+        assert exc_info.value.detail["errorCode"] == 4010
+        assert "Invalid or scoped authentication token" in str(exc_info.value.detail["errorMessage"])
+
+
+def test_get_current_user_rejects_token_missing_member_id_with_401() -> None:
+    """Verify get_current_user rejects tokens with sub but no member_id."""
+    token = create_access_token(data={"sub": "U12345", "role": "member"})
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_current_user(creds)
+    assert exc_info.value.status_code == 401
+    assert isinstance(exc_info.value.detail, dict)
+    assert exc_info.value.detail["errorCode"] == 4010
+    assert "Invalid or scoped authentication token" in str(exc_info.value.detail["errorMessage"])
+
+
+def test_get_current_user_accepts_legacy_and_typed_access_tokens() -> None:
+    """Verify get_current_user accepts both legacy tokens (no type, with member_id) and type='access' tokens."""
+    legacy_token = create_access_token(data={"sub": "U12345", "member_id": 1, "role": "member"})
+    legacy_payload = get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=legacy_token))
+    assert legacy_payload["member_id"] == 1
+
+    typed_token = create_access_token(data={"sub": "U12345", "member_id": 1, "role": "member", "type": "access"})
+    typed_payload = get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=typed_token))
+    assert typed_payload["member_id"] == 1
+    assert typed_payload["type"] == "access"
+
+
